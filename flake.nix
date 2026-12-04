@@ -4,10 +4,6 @@
   inputs = {
     precommit.url = "github:FredSystems/pre-commit-checks";
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    rust-overlay = {
-      url = "github:oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
   };
 
   outputs =
@@ -15,11 +11,22 @@
       self,
       precommit,
       nixpkgs,
-      rust-overlay,
       ...
     }:
     let
       systems = precommit.lib.supportedSystems;
+
+      pkgsFor =
+        system:
+        import nixpkgs {
+          inherit system;
+          overlays = [ precommit.overlays.rust ];
+        };
+
+      # The one Rust toolchain: package build, dev shell and lint hooks.
+      # The wasm32 target lives in rust-toolchain.toml so every one of
+      # those picks it up without a separate override.
+      rustToolchainFor = system: (pkgsFor system).rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
     in
     {
       ##########################################################################
@@ -30,14 +37,9 @@
           name = system;
           value =
             let
-              pkgs = import nixpkgs {
-                inherit system;
-                overlays = [ rust-overlay.overlays.default ];
-              };
+              pkgs = pkgsFor system;
 
-              rustToolchain = pkgs.rust-bin.stable.latest.default.override {
-                targets = [ "wasm32-unknown-unknown" ];
-              };
+              rustToolchain = rustToolchainFor system;
 
               rustPlatform = pkgs.makeRustPlatform {
                 cargo = rustToolchain;
@@ -89,6 +91,7 @@
               inherit system;
               src = ./.;
               check_rust = true;
+              rustToolchain = rustToolchainFor system;
               enableXtask = false;
               extraExcludes = [
                 "^docs/"
@@ -107,20 +110,14 @@
           name = system;
           value =
             let
-              pkgs = import nixpkgs {
-                inherit system;
-                overlays = [ rust-overlay.overlays.default ];
-              };
+              pkgs = pkgsFor system;
               chk = self.checks.${system}."pre-commit-check";
-              corePkgs = chk.enabledPackages or [ ];
-              extraDev = chk.passthru.devPackages or [ ];
 
-              # Same toolchain shape as the package build, plus the wasm32
-              # target so `cargo build --target wasm32-unknown-unknown`
-              # works out of the box for the web crate.
-              rustToolchain = pkgs.rust-bin.stable.latest.default.override {
-                targets = [ "wasm32-unknown-unknown" ];
-              };
+              # Same toolchain as the package build, with the wasm32 target
+              # (from rust-toolchain.toml) so `cargo build --target
+              # wasm32-unknown-unknown` works out of the box for the web
+              # crate.
+              rustToolchain = rustToolchainFor system;
 
               runtimeLibs = [
                 pkgs.libxkbcommon
@@ -133,41 +130,22 @@
             in
             {
               default = pkgs.mkShell {
-                buildInputs =
-                  # Drop the precommit flake's bundled rustc/cargo/clippy/
-                  # rustfmt; we provide our own toolchain (with the wasm32
-                  # target) and the precommit hooks pick it up via PATH.
-                  (builtins.filter (
-                    p:
-                    !(builtins.elem (p.pname or "") [
-                      "rustc"
-                      "cargo"
-                      "clippy"
-                      "rustfmt"
-                      "rust-default"
-                    ])
-                  ) (extraDev ++ corePkgs))
-                  ++ [
-                    rustToolchain
-                    pkgs.pkg-config
-                    # Wasm pipeline: trunk drives the build; wasm-bindgen-cli
-                    # generates the JS shim. binaryen's wasm-opt is what
-                    # trunk shells out to for release-mode minification.
-                    pkgs.trunk
-                    pkgs.wasm-bindgen-cli
-                    pkgs.binaryen
-                  ];
+                buildInputs = [
+                  rustToolchain
+                  pkgs.pkg-config
+                  # Wasm pipeline: trunk drives the build; wasm-bindgen-cli
+                  # generates the JS shim. binaryen's wasm-opt is what
+                  # trunk shells out to for release-mode minification.
+                  pkgs.trunk
+                  pkgs.wasm-bindgen-cli
+                  pkgs.binaryen
+                ]
+                ++ chk.enabledPackages;
 
                 LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
 
                 shellHook = ''
                   ${chk.shellHook}
-                  # Pre-pend our pinned rust toolchain so its rustc/cargo/
-                  # clippy/rustfmt take precedence over the (older) ones the
-                  # precommit flake exposes via its own shellHook. The two
-                  # must agree on rustc version or clippy fails to load
-                  # crate metadata built by cargo (E0514).
-                  export PATH=${rustToolchain}/bin:$PATH
                   alias pre-commit="pre-commit run --all-files"
                 '';
               };

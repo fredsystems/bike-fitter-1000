@@ -9,7 +9,7 @@ members = [
 
 [workspace.package]
 version = "0.1.0"
-authors = ["Fred"]
+# Authors: Fred
 edition = "2021"
 repository = "https://github.com/fredsystems/bike-fitter-1000"
 license = "MIT OR Apache-2.0"
